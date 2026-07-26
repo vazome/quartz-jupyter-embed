@@ -1,19 +1,18 @@
-import { QuartzTransformerPlugin } from "../types"
-import { Root } from "hast"
-import { visit } from "unist-util-visit"
-import { Element } from "hast"
-import path from "path"
 import fs from "fs/promises"
-import { unified } from "unified"
-import remarkParse from "remark-parse"
+import { Element, Root } from "hast"
+import { fromHtml } from "hast-util-from-html"
+import path from "path"
+import rehypeStringify from "rehype-stringify"
 import remarkBreaks from "remark-breaks"
 import remarkFrontmatter from "remark-frontmatter"
 import remarkGfm from "remark-gfm"
 import remarkMath from "remark-math"
+import remarkParse from "remark-parse"
 import remarkRehype from "remark-rehype"
 import remarkSmartypants from "remark-smartypants"
-import rehypeStringify from "rehype-stringify"
-import { fromHtml } from "hast-util-from-html"
+import { unified } from "unified"
+import { visit } from "unist-util-visit"
+import { QuartzTransformerPlugin } from "../types"
 
 interface Options {
   /** Cache directory for downloaded notebooks */
@@ -238,7 +237,25 @@ export const NotebookEmbedding: QuartzTransformerPlugin<Partial<Options>> = (use
     return `
       <div class="jupyter-notebook-embedded">
         <div class="notebook-header">
-          <span class="notebook-title">Jupyter Notebook</span>
+          <div class="notebook-header-left">
+            <button class="notebook-toggle" aria-expanded="true" aria-label="Toggle notebook visibility" type="button" onclick="this.closest('.jupyter-notebook-embedded').classList.toggle('collapsed'); this.setAttribute('aria-expanded', this.closest('.jupyter-notebook-embedded').classList.contains('collapsed') ? 'false' : 'true');">
+              <svg
+                xmlns="http://www.w3.org/2000/svg"
+                width="14"
+                height="14"
+                viewBox="5 8 14 8"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                class="notebook-fold"
+              >
+                <polyline points="6 9 12 15 18 9"></polyline>
+              </svg>
+              <span class="notebook-title">Jupyter Notebook</span>
+            </button>
+          </div>
           <div class="notebook-source">
             <a href="${sourceUrl}" target="_blank" rel="noopener noreferrer" class="notebook-link">
               ${notebookName}
@@ -246,8 +263,11 @@ export const NotebookEmbedding: QuartzTransformerPlugin<Partial<Options>> = (use
             <img src="${faviconUrl}" alt="${siteName}" class="notebook-favicon" title="Source: ${siteName}">
           </div>
         </div>
-        <div class="notebook-cells">
-          ${cells}
+        <!-- Direct style-based collapsible content -->
+        <div class="notebook-content">
+          <div class="notebook-cells">
+            ${cells}
+          </div>
         </div>
       </div>
       <style>
@@ -258,6 +278,20 @@ export const NotebookEmbedding: QuartzTransformerPlugin<Partial<Options>> = (use
   background: var(--light);
   box-shadow: 0 4px 8px rgba(0,0,0,0.1);
   overflow: hidden;
+}
+
+.notebook-content {
+  overflow: hidden;
+  max-height: 10000px; /* Large enough for any notebook */
+  transition: max-height 0.5s ease-in-out;
+}
+
+.jupyter-notebook-embedded.collapsed .notebook-content {
+  max-height: 0;
+}
+
+.jupyter-notebook-embedded.collapsed .notebook-fold {
+  transform: rotateZ(-90deg);
 }
 
 .notebook-header {
@@ -273,9 +307,32 @@ export const NotebookEmbedding: QuartzTransformerPlugin<Partial<Options>> = (use
   max-height: 2.5rem;
 }
 
-.notebook-header::before {
-  content: "📓";
-  font-size: 1.2em;
+.notebook-header-left {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.notebook-toggle {
+  background: transparent;
+  border: none;
+  color: var(--lightgray);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: inherit;
+  font-weight: inherit;
+  padding: 0;
+  transition: opacity 0.2s ease;
+}
+
+.notebook-toggle:hover {
+  opacity: 0.8;
+}
+
+.notebook-fold {
+  transition: transform 0.3s ease;
 }
 
 .notebook-source {
@@ -304,9 +361,6 @@ export const NotebookEmbedding: QuartzTransformerPlugin<Partial<Options>> = (use
   opacity: 0.8;
 }
 
-.notebook-cells {
-  padding: 0;
-}
 
 .notebook-cell {
   border-bottom: 1px solid var(--lightgray);
@@ -492,7 +546,96 @@ html[data-theme='dark'] .notebook-error-output pre {
   border-color: #991b1b;
   color: #fca5a5;
 }
+
+html[data-theme='dark'] .notebook-toggle {
+  color: var(--light);
+}
       </style>
+      <script>
+(function() {
+  document.addEventListener('DOMContentLoaded', function() {
+    // Function to toggle notebook expansion - simplified version
+    function toggleNotebook(notebook, collapse) {
+      const content = notebook.querySelector('.notebook-content');
+      const button = notebook.querySelector('.notebook-toggle');
+      
+      if (!content) return;
+      
+      if (collapse === undefined) {
+        // Toggle if no specific state is provided
+        collapse = !notebook.classList.contains('collapsed');
+      }
+      
+      // Simple toggle approach
+      if (collapse) {
+        notebook.classList.add('collapsed');
+        if (button) button.setAttribute('aria-expanded', 'false');
+      } else {
+        notebook.classList.remove('collapsed');
+        if (button) button.setAttribute('aria-expanded', 'true');
+      }
+      
+      // Save state to localStorage
+      const notebookLink = notebook.querySelector('.notebook-link');
+      const notebookId = notebookLink ? notebookLink.getAttribute('href') : '';
+      if (notebookId) {
+        const savedStates = JSON.parse(localStorage.getItem('notebookStates') || '{}');
+        savedStates[notebookId] = collapse;
+        localStorage.setItem('notebookStates', JSON.stringify(savedStates));
+      }
+    }
+    
+    // Initialize all notebooks and restore saved states
+    const savedStates = JSON.parse(localStorage.getItem('notebookStates') || '{}');
+    
+    // Function to initialize a notebook - simplified
+    function initializeNotebook(notebook) {
+      const notebookLink = notebook.querySelector('.notebook-link');
+      const notebookId = notebookLink ? notebookLink.getAttribute('href') : '';
+      const toggle = notebook.querySelector('.notebook-toggle');
+      
+      // Ensure the button has a click listener
+      if (toggle && !toggle.hasAttribute('data-initialized')) {
+        toggle.setAttribute('data-initialized', 'true');
+        toggle.addEventListener('click', function(e) {
+          e.preventDefault();
+          toggleNotebook(notebook);
+        });
+      }
+      
+      // Restore saved collapsed state if needed
+      if (notebookId && savedStates[notebookId]) {
+        toggleNotebook(notebook, true);
+      }
+    }
+    
+    // Initialize all notebooks on the page
+    document.querySelectorAll('.jupyter-notebook-embedded').forEach(notebook => {
+      initializeNotebook(notebook);
+    });
+    
+    // Set up a MutationObserver to handle dynamically added notebooks
+    const observer = new MutationObserver(mutations => {
+      mutations.forEach(mutation => {
+        mutation.addedNodes.forEach(node => {
+          if (node.nodeType === 1) { // Element node
+            const notebooks = node.classList && node.classList.contains('jupyter-notebook-embedded') 
+              ? [node] 
+              : Array.from(node.querySelectorAll('.jupyter-notebook-embedded'));
+              
+            notebooks.forEach(notebook => {
+              // Use the same initialization function for consistency
+              initializeNotebook(notebook);
+            });
+          }
+        });
+      });
+    });
+    
+    observer.observe(document.body, { childList: true, subtree: true });
+  });
+})();
+      </script>
     `
   }
   // Favicon detection and fetching
